@@ -1,21 +1,21 @@
 # Nixmox Requirements guide
 
+Deferred requirements (TLS, enrollment trust, secrets/credentials) live in [future.md](future.md).
+
 ## membership
 
 Status
 - unjoined: hosts not in a cluster but running nixmox
-- pending: hosts in a cluster but configuration has not assigned and deployed
-- full: trusted hosts with full permissions and cache hosting; connect as NATS clients without hosting cluster servers
-- full-stable: full permissions and cache hosting plus NATS/JetStream servers and replicas; intended for reliably available hosts
-- removed: hosts explicitly removed from the cluster. membership can be reinstated.
+- member: hosts in a cluster; they connect as NATS clients and host a cache peer
+- member-stable: members that also run NATS/JetStream servers and replicas; meant for hosts that are reliably available
 
-Unless a specific status or transition is named, "full members" means both full and full-stable members.
-Both have the same credential access and administrative rights. Only full-stable members
-carry server, replica, and quorum responsibilities; client-only full members can sleep or disconnect
-without changing server membership. Sleeping does not automatically change either status.
-Newly joined members are pending until a configuration is assigned and deployed.
-The host that starts the cluster is full-stable automatically.
-The last full-stable member cannot be removed or demoted without another full-stable member or destruction of the cluster.
+Unless a specific status is named, "members" means both member and member-stable hosts.
+Only member-stable hosts carry server, replica, and quorum responsibilities. A member can sleep
+or disconnect without changing server membership. Sleeping does not change either status.
+Hosts become members as soon as they join.
+The host that starts the cluster is member-stable automatically.
+The last member-stable host cannot be removed or demoted unless another member-stable host exists or the cluster is destroyed.
+Membership status persists across daemon restarts so the node knows which services to start.
 
 **Membership Record**<br>
 Location: NATS
@@ -23,9 +23,8 @@ Location: NATS
 nodeId: node1
 name: cedar
 clusterId: cluster1
-status: full-stable
+status: member-stable # member or member-stable
 environment: installed # installed or installer; independent of membership status.
-agePublicKey: "<SSH-derived host age public key>"
 configurationId: cedar-uuid
 configurationVersion: 1
 bootstrapOwner: true
@@ -38,11 +37,11 @@ daemon:
 
 ## cluster creation
 - clusters can be created from any interface once the nixmox service is running
-- unjoined hosts have the option to join an existing cluster or create a new one
-- clusters can only be created by unjoined hosts
-- clusters are assigned a name, a persistent id and a CA
-- cluster creator is automatically a full-stable member
-- creator starts the first nats jetstream server and bootstrap jetstream server
+- unjoined hosts can join an existing cluster or create a new one
+- clusters are created by unjoined hosts
+- clusters are assigned a name and a persistent id
+- the cluster creator is automatically member-stable
+- the creator starts the first NATS JetStream server and the bootstrap JetStream server
 
 **Cluster identity record**<br>
 Location: NATS
@@ -50,20 +49,16 @@ Location: NATS
 id: cluster1
 name: homelab
 createdByNodeId: node1
-ca:
-  certificate: "<public CA certificate PEM>"
-  credentialId: cluster-ca
 ```
 
 ## cluster destruction
-- to destroy a cluster, all other members must be removed until only the last full-stable member remains.
+- to destroy a cluster, all other members must be removed until only the last member-stable host remains.
 - cluster destruction can then be performed and requires confirmation from the user.
-- after destruction the last member becomes unjoined, all nats servers shutdown
+- after destruction the last member becomes unjoined and all NATS servers shut down
 
 ## node init
 - when nixmox starts for the first time, it generates a unique node id that persists
-- a tls secret is also created and persisted
-- it does not start a nats jetstream server
+- it does not start a NATS JetStream server
 
 **node persistent state record**<br>
 Location: Local host (persistent)
@@ -73,116 +68,81 @@ name: cedar
 clusterId: null
 status: unjoined
 environment: installed
-identity:
-  privateKeyFile: /var/lib/nixmox/node.key
 resumeTaskIds: [] # Persist reboot, daemon-restart, launch, or install task IDs before transition.
 ```
 
 ## node promotion
-- nodes are promoted from pending to full automatically after a configuration is assigned and deployed successfully
-- the node's public age key generated from its ssh host key is added to the credential store by another full member
-- full membership rights are given; the node remains a NATS client connected to a full-stable member
-- start the binary cache using the Nix signing key and add the node to the cache peer list
-- member status persists across daemon restarts so the node knows which services to start
+- promotion from member to member-stable is an explicit choice, never automatic
+- verify a direct route to every existing member-stable host over an available LAN or overlay network
+- start the node's NATS/JetStream server and wait for it to join the cluster
+- connect the node's NATS client to its embedded server
+- update replication and bootstrap placement using the new member-stable count
+- cache hosting is not affected
+- persist member-stable status
 
 **Node promotion task (base task specialization)**<br>
 Location: NATS
 ```yaml
 id: promote1
 tasktype: node-promotion
-hostId: node1 # Full member coordinating the transition for node2.
+hostId: node1 # Member coordinating the transition for node2.
 status: succeeded
 concurrency:
   exclusiveResources: ["cluster:cluster1:membership", "host:node2:system"]
 inputs:
   nodeId: node2
-  toStatus: full
+  toStatus: member-stable
   force: false
 context:
-  previousStatus: pending
+  previousStatus: member
 result:
-  membershipStatus: full
-```
-
-### promotion to full-stable
-- promotion from full to full-stable is an explicit choice, not an automatic result of deployment
-- verify direct route connectivity with every existing full-stable member over an available LAN or overlay network
-- start the node's NATS/JetStream server with its credentials and wait for it to join the cluster
-- connect the node's NATS client to its embedded server
-- update replication and bootstrap placement using the new full-stable count
-- existing cache hosting continues unchanged
-- persist full-stable status; credential access and administrative permissions are unchanged
-
-**Full-stable promotion task (base task specialization)**<br>
-Location: NATS
-```yaml
-id: promote2
-tasktype: node-promotion
-hostId: node1
-status: succeeded
-concurrency:
-  exclusiveResources: ["cluster:cluster1:membership", "host:node2:system"]
-inputs:
-  nodeId: node2
-  toStatus: full-stable
-  force: false
-context:
-  previousStatus: full
-result:
-  membershipStatus: full-stable
+  membershipStatus: member-stable
 ```
 
 ## node demotion
-
-### full-stable to full
-- the last full-stable member cannot be demoted
-- if the demotion requires a bootstrap server, a surviving full-stable member starts it and waits for it to become healthy before continuing
-- if the demoted node hosts the bootstrap server, transfer bootstrap ownership to a surviving full-stable member first
+- demotion goes from member-stable to member
+- the last member-stable host cannot be demoted
+- if the demotion requires a bootstrap server, a surviving member-stable host starts it and waits for it to become healthy before continuing
+- if the demoted node hosts the bootstrap server, transfer bootstrap ownership to a surviving member-stable host first
 - move replicas off the node and remove its JetStream server from metadata membership before stopping it
-- update replication based on the future full-stable count
-- connect the node's NATS client to a surviving full-stable member and stop its embedded server
-- retain cache hosting and cache peer membership
-- retain the node's credential-store recipient entry and full permissions; persist full status
-
-### full to pending
-- a full-stable node first completes the server demotion above before becoming pending
-- stop the binary cache and remove the node from the cache peer list
-- remove the node's age key from the credential store recipients
-- remove full permissions and apply pending permissions
-- persist pending status; the node remains a client connected to a full-stable member
+- update replication based on the future member-stable count
+- connect the node's NATS client to a surviving member-stable host and stop its embedded server
+- keep cache hosting and cache peer membership
+- persist member status
 
 **Node demotion task (base task specialization)**<br>
 Location: NATS
 ```yaml
 id: demote1
 tasktype: node-demotion
-hostId: node1 # Remains a full member while node2 is demoted.
+hostId: node1 # Remains a member while node2 is demoted.
 status: succeeded
 concurrency:
   exclusiveResources: ["cluster:cluster1:membership", "host:node2:system"]
 inputs:
   nodeId: node2
-  toStatus: pending # Use full to remove server responsibilities only.
+  toStatus: member
   force: false
 context:
-  previousStatus: full-stable
+  previousStatus: member-stable
 result:
-  membershipStatus: pending
+  membershipStatus: member
 ```
 
 ## node removal
-- removal is a task coordinated by a surviving full member
-- online full-stable removal follows the server demotion procedure, including bootstrap transfer, replica evacuation, and metadata peer removal
-- full permissions, credential access, and cache peer membership are removed as applicable
-- the last full-stable member cannot be removed without another full-stable member or cluster destruction
-- normal removal contacts the node; force removal supports an offline node
+- removal is a task coordinated by a surviving member
+- removing an online member-stable host follows the server demotion procedure: bootstrap transfer, replica evacuation, and metadata peer removal
+- the node is removed from the cache peer list
+- the last member-stable host cannot be removed unless another member-stable host exists or the cluster is destroyed
+- normal removal contacts the node; force removal works when the node is offline
+- the removed node's membership record is deleted and the node becomes unjoined
 
 **Node removal task (base task specialization)**<br>
 Location: NATS
 ```yaml
 id: remove1
 tasktype: node-removal
-hostId: node1 # Surviving full member, not the node being removed.
+hostId: node1 # Surviving member, not the node being removed.
 status: succeeded
 concurrency:
   exclusiveResources: ["cluster:cluster1:membership", "host:node2:system"]
@@ -190,31 +150,30 @@ inputs:
   nodeId: node2
   force: false
 context:
-  previousStatus: full
+  previousStatus: member
 result:
-  membershipStatus: removed
+  membershipStatus: unjoined
 ```
 
 ## forced membership actions
-- hosts can be forced to promote to full or forced to demote to pending; server participation changes use the full-stable transitions above
-- only full members can send forceful membership actions
-- force demotion cannot happen on the last full-stable member
+- hosts can be forced to promote to member-stable or forced to demote to member
+- force demotion cannot happen on the last member-stable host
 - promotion, demotion, and removal tasks are queued one at a time across the cluster to avoid race conditions
-- these actions are not a recommended path, they are here for testing and fallback scenarios.
+- these actions are not a recommended path; they exist for testing and fallback scenarios.
 
 ### force removal
 - hosts can also be force removed from the cluster when they are no longer online
-- if a host that was force removed comes online, it will query a force removal http endpoint after it failed to connect.
-- the endpoint will respond if the host was removed and the node will change its state to unjoined.
-- the removal payload from the cluster will be signed by the cluster so the node can confirm its validity
-- a removal can also be removed to let the node rejoin the cluster
+- a removal record is kept in NATS for each force-removed node
+- if a force-removed host comes online and fails to connect, it queries a force removal HTTP endpoint
+- the endpoint responds if the host was removed, and the node changes its state to unjoined
+- a removal record can be deleted to let the node rejoin the cluster
 
 **Force-removal task (base task specialization)**<br>
 Location: NATS
 ```yaml
 id: remove2
 tasktype: node-removal
-hostId: node1 # Surviving full member; node2 is offline.
+hostId: node1 # Surviving member; node2 is offline.
 status: succeeded
 concurrency:
   exclusiveResources: ["cluster:cluster1:membership", "host:node2:system"]
@@ -222,143 +181,85 @@ inputs:
   nodeId: node2
   force: true
 context:
-  previousStatus: full-stable
+  previousStatus: member-stable
 result:
-  membershipStatus: removed
+  membershipStatus: unjoined
 ```
 
-**Signed force-removal response**<br>
+**Force-removal response**<br>
 Location: Daemon HTTP response; removal record in NATS
 ```yaml
-payload:
-  clusterId: cluster1
-  nodeId: node2
-  status: removed
-  removedAt: "2026-10-29T18:10:00Z"
-signature: "<cluster signature>"
+clusterId: cluster1
+nodeId: node2
+removed: true
+removedAt: "2026-10-29T18:10:00Z"
 ```
 
 ## gitops
 - configure one or more git repositories
-- pull on cadence and notify other hosts when updates are available
-- used for templates, deployments
+- pull on a cadence and notify other hosts when updates are available
+- used for templates and deployments
 - tracked repos can be added or removed through the interface
-- credentials can be associated to a tracked repo for publishing to the repo or private repo auth
 - tracked repos have a rootDir within the repository, defaulting to "."; project paths are relative to this root
 - recipes are automatically discovered in .nixmox/recipes under the tracked root
-- pinned repository references retain rootDir alongside the commit
+- pinned repository references keep rootDir alongside the commit
 
-**Tracked repository without credentials**<br>
+**Tracked repository**<br>
 Location: NATS
 ```yaml
 id: repo1
 name: nixos-configs
 rootDir: .
 url: https://github.com/example/nixos-configs.git
-credentialId: null
 ref: main
 sha: "123412341234"
 ```
 
-**Tracked repository with credentials**<br>
-Location: NATS
-```yaml
-id: repo2
-name: private-configs
-rootDir: .
-url: git@github.com:example/private-configs.git
-credentialId: githubCredentialId
-ref: main
-sha: "567856785678"
-```
-
-## credentials
-- credentials are secret values stored in the cluster and used for cluster CA, git, sops or nix signing.
-- all full members get access to cluster credentials
-- secrets in credentials are encrypted using sops and age keys generated from the ssh host keys
-- one global credential-store record contains authorized full member ids and their current public age keys, maintained from membership records
-- each credential record in NATS stores the complete SOPS-encrypted file, including embedded decryption metadata, in its content field; no .sops.yaml is stored for the credential store
-- membership or public-key changes update the global recipient record and all existing credential documents; changing the global record alone does not change decryption access
-- only full members have access to decrypt and update the secrets.
-- everytime a full member is added, their public key is added to sops and keys are updated
-- members demoted to pending or removed from the cluster are removed from the recipient list; full-stable to full does not revoke access
-- credential sops is initialized on cluster creation and stores the cluster CA and default nix signing key
-- actions that require credentials will be performed on hosts that have access to the credentials
-- EX: publishing a configuration, updating its SOPS rules or enrolling another host
-
-**Credential store record**<br>
-Location: NATS
-```yaml
-clusterId: cluster1
-recipients: # Current full members and public keys from membership records.
-  - nodeId: node1
-    agePublicKey: "<node1 age public key>"
-  - nodeId: node2
-    agePublicKey: "<node2 age public key>"
-```
-
-**Encrypted credential record**<br>
-Location: NATS
-```yaml
-id: githubCredentialId
-name: private-repository-access
-type: git
-content: |
-  <complete SOPS-encrypted file, including its embedded metadata>
-```
-
 ##  enrollment
-- process where new hosts running nixmox join a cluster
-- Enrollment establishes trust; it does not require a previously known
- cluster or node identity.
-- unjoined nodes can request to join a cluster. requests need confirmation
-- clusters that send enrollment requests to unjoined nodes need no confirmation.
-- a decision to join happens either way giving priority to the cluster for authoritative trust.
-- enrollment requests require a discovery id or endpoint address to the cluster or node
-- removed nodes cannot join the cluster
-- enrollment actions on the cluster side are cross host
-- requests can be initiated or approved by another full member, not just the contact host communicating with the unjoined node
-- the contact host must be a full member and remains the certificate issuer and HTTP contact throughout enrollment; pending members cannot add members
-- the enrollment request record is shared in NATS; decisions made on another host are acted on by the contact host
-- discovery-based requests retain the selected public-key thumbprint: the cluster CA key for a discovered cluster, or the node key for a discovered unjoined node
+- the process by which new hosts running nixmox join a cluster
+- unjoined nodes can request to join a cluster; these requests need confirmation
+- when a cluster sends an enrollment request to an unjoined node, no confirmation is needed
+- either way a decision to join is made, and the cluster's decision takes priority
+- enrollment requests need a discovery id or an endpoint address for the cluster or node
+- cluster-side enrollment actions work across hosts
+- any member can start or approve a request, not just the contact host talking to the unjoined node
+- the contact host remains the HTTP contact throughout enrollment
+- the enrollment request record is shared in NATS; the contact host acts on decisions made on other hosts
+- a rejection ends that request; the node can send a new request later
+- an enrolled node joins as a member
 
-Key exchange
-This is varient of a typical CSR flow
-validation occurs at all steps to ensure that the initial request is still talking to the same cluster/node throughout
-api routes with internal are for daemon to daemon communication, not meant for interface interaction
+Enrollment flow
+api routes marked internal are for daemon to daemon communication, not for interfaces
 unjoined node flow
-1. unjoined nodes will send a csr request to a cluster node with their node id, name, and public key
-- unjoined interface would send POST `<unjoined>/enrollment/request` with the discovered cluster to connect to
-- unjoined -(name,id,public-key,csr)-> cluster POST `<cluster>/internal/enrollment/request` which sends back request id and public CA
-- if discovery was used, validate that the cluster CA public-key thumbprint matches the returned public CA
-- unjoined should save and persist the requestId, public CA and contact endpoint until enrollment completes or is rejected
-2. the contact host receives the request, validates the CSR, and saves the enrollment record in NATS awaiting approval or rejection.
-- Status updates here from cluster: GET `<cluster>/enrollment/<request-id>`
-- Unjoined serves status updates from cluster here GET `<unjoined>/enrollment/<request-id>`
-- rejections are saved so further requests matching the endpoint, public key, or node id are blocked; matching any one is sufficient. A rejection can still be removed if accidental.
+1. the unjoined node sends a join request to a cluster node with its node id, name, and endpoint
+- the unjoined interface sends POST `<unjoined>/enrollment/request` with the discovered cluster to connect to
+- unjoined -(name,id,endpoint)-> cluster POST `<cluster>/internal/enrollment/request`, which returns the request id
+- the unjoined node saves and persists the request id and contact endpoint until enrollment completes or is rejected
+2. the contact host receives the request and saves the enrollment record in NATS until it is approved or rejected.
+- the cluster serves status updates at GET `<cluster>/enrollment/<request-id>`
+- the unjoined node serves the status it receives from the cluster at GET `<unjoined>/enrollment/<request-id>`
 POST `<cluster>/enrollment/<request-id>/reject` via cluster side interface
-- approval records the approving full member; the contact host issues the certificate and saves it on the request
+- approval records which member approved it
 POST `<cluster>/enrollment/<request-id>/approve` via cluster side interface
 3. After approval
-- the contact host adds a pending membership record into NATS
-- the contact host sends the request id and signed cert back to the sender POST `<unjoined>/internal/enrollment/confirm`
-- the unjoined node validates the request id, CA signature, node identity, and certificate public key against its saved request and local key
-- if unjoined missed the notification then it can poll request status on `<cluster>/enrollment/<request-id>`
-4. unjoined node will configure its nats client with its private key, the new issued certificate and the public CA then join the cluster.
+- the contact host adds a membership record with status member into NATS
+- the contact host sends the request id, cluster id, and NATS endpoints to POST `<unjoined>/internal/enrollment/confirm`
+- the unjoined node checks that the request id matches its saved request
+- if the unjoined node missed the notification, it can poll the request status at `<cluster>/enrollment/<request-id>`
+4. the unjoined node configures its NATS client with the cluster's NATS endpoints and joins the cluster.
 
 cluster flow:
-1. cluster node1 discovers unjoined nodeX and sends that to the cluster over nats
-2. cluster node2 or node1 initiates an enrollment request that goes to nats to add nodeX
-- interface requests POST `<node1>/enrollment/request` or POST `<node2>/enrollment/request` with nodeX discovery id and node1 as contactHost
-- node1 must be a full member that observed nodeX; copy the endpoint and expected node-key thumbprint into the enrollment record
-- the initiating full member authorizes this request; no separate approval is required
-- and status can be found at `/enrollment/<request-id>` just like unjoined flow
-3. node1 sees the request record and sends an HTTP POST `<nodeX>/internal/enrollment/add` with cluster id, public CA, contact endpoint, and request id
-- nodeX responds with its node id, name, and CSR, and persists the cluster details and request id
-- node1 validates the CSR and checks its node identity and public-key thumbprint against the selected discovery before issuing
-4. node1 saves the CSR and issued certificate on the enrollment record, adds a pending membership record, and sends the request id and signed cert POST `<nodeX>/internal/enrollment/confirm`
-- nodeX validates the request id, CA signature, node identity, and certificate public key against the details saved during /add and its local key
-- if confirmation is missed, nodeX can retrieve the same result through the contact host's request status endpoint
+1. cluster node1 discovers unjoined nodeX and shares it with the cluster over NATS
+2. cluster node2 or node1 starts an enrollment request in NATS to add nodeX
+- the interface sends POST `<node1>/enrollment/request` or POST `<node2>/enrollment/request` with nodeX's discovery id and node1 as contactHost
+- node1 must have observed nodeX; it copies the endpoint into the enrollment record
+- the member that starts the request authorizes it; no separate approval is needed
+- status is available at `/enrollment/<request-id>`, the same as in the unjoined flow
+3. node1 sees the request record and sends HTTP POST `<nodeX>/internal/enrollment/add` with the cluster id, contact endpoint, and request id
+- nodeX responds with its node id and name, and persists the cluster details and request id
+4. node1 saves nodeX's identity on the enrollment record, adds a membership record with status member, and sends the request id and NATS endpoints to POST `<nodeX>/internal/enrollment/confirm`
+- nodeX checks the request id against the details it saved during /add
+- if nodeX misses the confirmation, it can get the same result from the contact host's request status endpoint
 
 **Enrollment request record**<br>
 Location: NATS
@@ -371,19 +272,14 @@ joiningNode: # Birch is joining the cluster.
   nodeId: birchNodeID
   name: birch
   endpoint: http://birch.local:8080
-  publicKeyThumbprint: "sha256:<birch public key digest>"
-  csr: "<birch CSR PEM>"
-  issuedCertificate: "<birch certificate PEM signed by the cluster CA>"
   discoveryId: discovery1 # Is present when initiated cluster side using a discovery id
 
 cluster: # The cluster Birch is joining.
   id: cluster1
-  caPublicKeyThumbprint: "sha256:<cluster CA public key digest>"
-  caCertificate: "<public cluster CA certificate PEM>"
   natsEndpoints:
-    - tls://cedar.local:4222
-    - tls://oak.local:4222
-  contactNode: # Cedar handles HTTP with Birch and issues its certificate.
+    - nats://cedar.local:4222
+    - nats://oak.local:4222
+  contactNode: # Cedar handles HTTP with Birch.
     nodeId: cedarNodeID
     endpoint: http://cedar.local:8080
 
@@ -407,28 +303,23 @@ joiningNode:
   nodeId: birchNodeID
   name: birch
   endpoint: http://birch.local:8080
-  publicKeyThumbprint: "sha256:<birch public key digest>"
-  csr: "<birch CSR PEM>"
-  issuedCertificate: null
   discoveryId: null
 
 cluster:
   id: cluster1
-  caPublicKeyThumbprint: "sha256:<cluster CA public key digest>"
-  caCertificate: "<public cluster CA certificate PEM>"
   natsEndpoints:
-    - tls://cedar.local:4222
-    - tls://oak.local:4222
+    - nats://cedar.local:4222
+    - nats://oak.local:4222
   contactNode:
     nodeId: cedarNodeID
     endpoint: http://cedar.local:8080
 
 initiator: birchNodeID
 
-decision: null # Waiting for a full member to approve or reject.
+decision: null # Waiting for a member to approve or reject.
 ```
 
-**Enrollment request record — cluster add by endpoint, before CSR exchange**<br>
+**Enrollment request record — cluster add by endpoint, before contacting the node**<br>
 Location: NATS
 ```yaml
 id: enrollment3
@@ -439,18 +330,13 @@ joiningNode:
   nodeId: null # Learned from the /internal/enrollment/add response.
   name: null
   endpoint: http://birch.local:8080
-  publicKeyThumbprint: null
-  csr: null
-  issuedCertificate: null
   discoveryId: null # Explicit endpoint, not discovery.
 
 cluster:
   id: cluster1
-  caPublicKeyThumbprint: "sha256:<cluster CA public key digest>"
-  caCertificate: "<public cluster CA certificate PEM>"
   natsEndpoints:
-    - tls://cedar.local:4222
-    - tls://oak.local:4222
+    - nats://cedar.local:4222
+    - nats://oak.local:4222
   contactNode:
     nodeId: cedarNodeID
     endpoint: http://cedar.local:8080
@@ -465,21 +351,18 @@ decision:
 
 ##  discovery
 - make enrollment easier by letting nodes find clusters and clusters find nodes
-- broadcast happens on common port
-- sends out available endpoints, node id/cluster id and name
-- this is not required to add hosts, it is just to make it easier
+- broadcasts use a common port
+- broadcasts include available endpoints, the node id or cluster id, and the name
+- discovery is not required to add hosts; it only makes it easier
 
 **Cluster discovery broadcast**<br>
 Location: Network discovery broadcast
 ```yaml
-nodeId: node1 # Advertising full member; enrollment contact and issuer.
+nodeId: node1 # Advertising member; enrollment contact.
 clusterId: cluster1
 name: homelab
 endpoints:
   - http://cedar.local:8080
-identity:
-  kind: cluster-ca
-  publicKeyThumbprint: "sha256:<cluster CA public key digest>"
 ```
 
 **Unjoined node discovery broadcast**<br>
@@ -490,13 +373,10 @@ clusterId: null
 name: birch
 endpoints:
   - http://birch.local:8080
-identity:
-  kind: node
-  publicKeyThumbprint: "sha256:<node public key digest>"
 ```
 
 **Discovery listener record**<br>
-Location: NATS when the listener is clustered; in memory when host unjoined
+Location: NATS when the listener is in a cluster; in memory when the host is unjoined
 ```yaml
 id: discovery1
 observedByHostId: node1
@@ -507,22 +387,19 @@ advertisement: # Received cluster or unjoined node broadcast.
   name: birch
   endpoints:
     - http://birch.local:8080
-  identity:
-    kind: node
-    publicKeyThumbprint: "sha256:<node public key digest>"
 ```
 
 ## cluster seeding WIP
-- a cluster seed can be set inside of the nixmox config which allows it to automatically connect into a cluster
-- on startup, if the node does not already have persistence with another cluster, it uses the cluster seed to join that cluster
-- seed embeds the cluster endpoint to connect to and a token which allows it to automatically go through enrollment without approval
-- cluster seed is generated through POST /cluster/seed on a cluster node
+- a cluster seed can be set in the nixmox config so the node connects to a cluster automatically
+- on startup, if the node is not already persisted as part of another cluster, it uses the cluster seed to join that cluster
+- the seed contains the cluster endpoint to connect to; seeded nodes go through enrollment automatically without approval
+- a cluster seed is generated through POST /cluster/seed on a cluster node
 
 ## configurations
 - configurations are versioned NixOS configurations, automatically registered from tracked repos or realized from an exact recipe version.
 - recipe-backed configurations own collected inputs and observations; the recipe owns the reusable definition.
 - configurations can be completed incrementally and rendered in a pinned target-repo worktree without publishing.
-- hosts select a configuration version; successful deployment is required to become full members.
+- hosts select a configuration version.
 - updating the target pin renders into a new worktree, never pulls into an existing render.
 
 **Configuration Record (existing Git configuration)**<br>
@@ -843,7 +720,6 @@ text, select, multiselect, boolean
 observation types:
 clusterHosts - current member hosts in the cluster
 clusterRepos - current repos attached to the cluster
-clusterCreds - current creds attached to the cluster, only ids not secret values
 hostDisks - fetchs the list of disks from the host
 hostHardware - fetches the generated hardware config for the host
 hostSSHtoAgeKey - fetches the public age key based on the host ssk key
@@ -860,7 +736,7 @@ updateSops: runs a process that updates the sops file with the key
 - render against that version's pinned targetRepo SHA and create a commit; using a newer base requires a new configuration version
 - publication records the resulting commit in the task without mutating the configuration version
 - publish can be commited directly to the target ref or a pull request can be opened into the target ref
-- credentials for the remote repo must be set in order to publish
+- the publishing host must be able to push to the remote repo (managed git credentials are deferred; see future.md)
 
 **Configuration publication task (base task specialization)**<br>
 Location: NATS
@@ -956,9 +832,9 @@ progress:
 - reboot is considered complete once back online and reboot validated using boot info
 - shutdown is considered complete once the shutdown command is sent to the host. ensure shutdown command is scheduled on a small delay.
 - check quorum before powering down. transfer bootstrap if running on host and ensure healthy transition before shutdown.
-- power tasks do not change membership status or full-stable count
-- quorum and bootstrap checks apply when stopping a full-stable host; stopping a client-only full or pending host does not remove a server
-- if this is the only full-stable node skip bootstrap transfer
+- power tasks do not change membership status or member-stable count
+- quorum and bootstrap checks apply when stopping a member-stable host; stopping a member host does not remove a server
+- if this is the only member-stable node skip bootstrap transfer
 - force option will skip all checks and result in immediate power down.
 - evacuate option will try to move data replicas off of node before power down. 
 
@@ -1081,14 +957,14 @@ resourceLogs:
 
 ## cluster cache
 - a cluster cache is used to transfer built artifacts across hosts
-- both full and full-stable members host cache peers; pending members can fetch artifacts through reachable cache gateways
+- all members host cache peers
 - the cache is a gateway proxy to all other peer caches so only one url is used
 - the gateway proxy uses bounded timeouts and fail over to other peers to try and prevent stalls and failures in case peers go down
 - gateway proxy will try all peers to see if they have the package cached
 - /cache is the gateway and /store-cache is the local cache on the host the gateway queries.
 - the local cache is simple and embedded into the app to keep nixmox self contained.
 - cluster cache will use the generated cache signing key if one is not configured.
-- the private cache key is added as a cluster credential to distribute to all full members
+- the cache signing key is stored in NATS so every member can use it (encrypted distribution is deferred; see future.md)
 - nixmox will add the the cache proxy and public key as extra substituters and trusted keys via cli flags on build actions
 - the nixmox module can configure nix settings to trust the cache proxy and the keys
 
@@ -1097,7 +973,6 @@ Location: Local daemon (derived cache information)
 ```yaml
 gatewayUrl: http://cedar.local:8080/cache
 publicKey: "<Nix cache public signing key>"
-signingCredentialId: nix-signing-key
 peers:
   - nodeId: node1
     storeUrl: http://cedar.local:8080/store-cache
@@ -1146,7 +1021,6 @@ result:
 - diff review is presented showing package version changes, added and removed packages
 - diff review is not just a log, it is a output that is attached to the task and can be displayed cleanly in the interface with buttons to approve
 - confirmation of the diff review triggers the task to continue and activation of the build 
-- if host is pending, it is promoted to full on successfull deployment
 - a check box for auto approve is next to the deploy button if you want to automatically approve the review
 - --approve can be used for the cli
 
@@ -1233,7 +1107,7 @@ result:
 - selection of which finalize used can be manually overriden
 - build the system, format the selected disks with disko, and install without a review step
 - run install-finalize
-- complete after validating cluster connectivity, the expected generation, and preserved identity; promote the host to full
+- complete after validating cluster connectivity, the expected generation, and preserved identity
 
 **Fresh deployment task (base task specialization)**<br>
 Location: NATS
@@ -1266,7 +1140,6 @@ result:
     clusterConnected: true
     expectedGenerationActive: true
     identityPreserved: true
-  membershipStatus: full
 ```
 
 ## installers
@@ -1300,7 +1173,7 @@ build:
 - for a Pi booting entirely from NVMe, prepare-pi-eeprom can stage the SD installer and configure EEPROM boot selection for entry
 - stages a built installer, preserves node identity, cluster enrollment, Wi-Fi configuration, and the launch task id, then performs the reboot or kexec transition
 - keeps boot and preservation files outside disks that installation will format
-- preserves LAN access to a full-stable member for NATS and artifacts without requiring overlay credentials
+- preserves LAN access to a member-stable host for NATS and artifacts without requiring overlay credentials
 - owns its temporary boot state and cleanup
 - for Pi SD U-Boot, stage the kernel, initrd, and device tree on SD and configure extlinux to boot the installer
 
@@ -1322,7 +1195,7 @@ method: pi-eeprom # Implementation owns compatibility checks and execution.
 Location: Local private SD handoff into the installer, outside the installation target disks
 ```yaml
 nodeId: node2
-status: pending
+status: member
 environment: installer
 installerId: installer-pi-uboot
 system: aarch64-linux
@@ -1331,14 +1204,11 @@ resumeTaskIds: [launch1]
 
 # File references name private files carried into the installer with this record.
 identity:
-  privateKeyFile: node.key
   sshHostKeyFile: ssh_host_ed25519_key
 cluster:
   id: cluster1
-  certificateFile: node.crt
-  caFile: cluster-ca.crt
   natsEndpoints:
-    - tls://192.168.1.20:4222
+    - nats://192.168.1.20:4222
 network:
   wifiConfigFiles: [wifi.nmconnection]
 
@@ -1370,7 +1240,7 @@ method: uboot-sd # Implementation owns compatibility checks and execution.
 Location: Local destination installation, written by install-finalize before reboot
 ```yaml
 nodeId: node2
-status: pending # Promoted to full after post-install validation.
+status: member
 environment: installed
 previousBootId: installer-boot1
 resumeTaskIds: [install1]
@@ -1378,14 +1248,11 @@ expectedGeneration: 1
 
 # File references name private files copied alongside this record, not old-host paths.
 identity:
-  privateKeyFile: node.key
   sshHostKeyFile: ssh_host_ed25519_key
 cluster:
   id: cluster1
-  certificateFile: node.crt
-  caFile: cluster-ca.crt
   natsEndpoints:
-    - tls://192.168.1.20:4222
+    - nats://192.168.1.20:4222
 network:
   wifiConfigFiles: [wifi.nmconnection]
 ```
@@ -1394,7 +1261,7 @@ network:
 - reject if already in an installer; otherwise run installer and install-prepare compatibility checks against the current host layout to choose the best compatible result
 - installer and install-prepare can be manually assigned rather than use automated checks
 - build the installer through a child task and transfer the output to the target host if needed
-- demote full/full-stable hosts to pending, completing server evacuation where required
+- demote member-stable hosts to member, completing server evacuation where required
 - invoke install-prepare; complete when the host returns in the installer environment
 
 **Launch installer task (base task specialization)**<br>
@@ -1420,7 +1287,7 @@ result:
   method: pi-eeprom
   environment: installer
   bootId: installer-boot1
-  membershipStatus: pending
+  membershipStatus: member
 ```
 
 ### local network management
@@ -1449,7 +1316,7 @@ networks:
 - select a host capable of building that installer, defaulting to the current host when capable
 - the host writing the drive, the build host, and the hardware that will boot the media can all be different
 - build the selected installer, transfer the build output to the host owning the drive if needed, and write it to the selected drive
-- hosts in pending or in an installer state can not create media
+- hosts in an installer environment cannot create media
 - no confirmation necessary on drive selected
 
 **Boot media task (base task specialization)**<br>
@@ -1485,7 +1352,7 @@ result: null
 - a /health endpoint is added to the daemon so user interfaces connected to it can check reachability to the daemon
 - health endpoint is not queried by other daemons
 - the health endpoint also returns nats server/client status and reachability to the server/cluster
-- the local NATS server check is not applicable for full or pending members, which run only clients
+- the local NATS server check does not apply to members, which run only clients
 - interface can inform user of where the issue lies between it and the cluster
 - endpoint can also include a general daemon status: starting, online, disconnected, shutting down
 - health poller should use appropriate timeout, retry, and probe logic
@@ -1506,9 +1373,9 @@ checks:
 - discovery and enrollment use LAN; installers do not require overlay credentials
 - members publish their LAN and overlay endpoints and keep them updated as interfaces change
 - Nixmox prefers reachable overlay endpoints, falls back to LAN, and automatically updates NATS routes and client connection candidates; this also applies to cache and other HTTP access
-- full-stable members accept NATS connections on LAN and overlay interfaces; every full-stable pair must have a direct route, which may use either network
-- full and pending members need only one reachable full-stable server, with alternatives for reconnect; only full-stable members publish NATS listener endpoints
-- network changes preserve node identity and membership status; TLS certificates must cover the connection names/IPs used
+- member-stable hosts accept NATS connections on LAN and overlay interfaces; every member-stable pair must have a direct route, which may use either network
+- members need only one reachable member-stable server, with alternatives for reconnect; only member-stable hosts publish NATS listener endpoints
+- network changes preserve node identity and membership status
 
 **Member network endpoints**<br>
 Location: NATS, within the membership record
@@ -1518,18 +1385,18 @@ endpoints:
   - network: overlay
     interface: tailscale0
     http: http://cedar.example.ts.net:8080
-    natsClient: tls://cedar.example.ts.net:4222
+    natsClient: nats://cedar.example.ts.net:4222
     natsRoute: nats-route://cedar.example.ts.net:6222
   - network: lan
     interface: wlan0
     http: http://192.168.1.20:8080
-    natsClient: tls://192.168.1.20:4222
+    natsClient: nats://192.168.1.20:4222
     natsRoute: nats-route://192.168.1.20:6222
 ```
 
 ## NATS quorum
-- NATS/JetStream servers run only on full-stable hosts; all server counts below refer to full-stable hosts
-- full and pending members use NATS clients connected to full-stable members
+- NATS/JetStream servers run only on member-stable hosts; all server counts below refer to member-stable hosts
+- members use NATS clients connected to member-stable hosts
 - There is a bootstrap JetStream server launched, otherwise jetstream and quorum cannot exist 
 - bootstrap jetstream server is added and removed using the same processes as the primary jetstream server except:
   - it has the name boostrap-nodeid-uuid
@@ -1538,59 +1405,58 @@ endpoints:
 - bootstrap owner uses a leader election process to determine ownership. It is run at daemon start and during runtime but behaves different in each.
 
 Persist:
-- the number of full-stable hosts is persisted on each host
-- bootstrap owner is persisted and saved with full-stable count in a local file
+- the number of member-stable hosts is persisted on each host
+- bootstrap owner is persisted and saved with member-stable count in a local file
 
 Startup Bootstrap Election:
-  - if full-stable members is only 1, ownership is that daemon
-  - if full-stable members is > 1, and ownership of bootstrap is persisted, continue ownership
-  - if full-stable members is > 1, no ownership if ownership was not persisted.
+  - if member-stable hosts is only 1, ownership is that daemon
+  - if member-stable hosts is > 1, and ownership of bootstrap is persisted, continue ownership
+  - if member-stable hosts is > 1, no ownership if ownership was not persisted.
 
 Runtime Bootstrap Election:
   - must have quorum
-  - triggered by host removal, host shutdown/reboot or demotion where future full-stable members will be < 3
+  - triggered by host removal, host shutdown/reboot or demotion where future member-stable hosts will be < 3
   - a bootstrap owner candidate must have these qualities:
     - currently reachable
     - is not in the process of shutting down, demoting or removal
-    - is a full-stable member
+    - is a member-stable host
   - the candidate with the highest id is chosen as the bootstrap owner
   - bootstrap startup must be preemptive and become healthy before scale down
 
 Runtime Bootstrap Shutdown:
-  - triggered by promotion to full-stable and full-stable is >= 3
+  - triggered by promotion to member-stable and member-stable is >= 3
   - owner removes the bootstrap as a peer and wipes the store.
   - bootstrap shutdown should be delayed on this scale up event until the new jestream server is healthy
 
-- ownership transfer requires quorum unless full-stable is only 1
+- ownership transfer requires quorum unless member-stable is only 1
 - bootstrap ownership is announced over nats on member record and persisted
-- bootstrap ownership is not released until full-stable goes to 3 or the host relinquishes it through demotion, removal or shutdown eviction
+- bootstrap ownership is not released until member-stable goes to 3 or the host relinquishes it through demotion, removal or shutdown eviction
 - there can be more than one bootstrap server temporarily if a bootstrap owner is going to be removed from the cluster. Election will choose the next viable host to own the bootstrap and wait for it to be healthy before the previous owner is shutdown. 
-- with 2 full-stable hosts, the cluster can tolerate disconnection with the host that does not run the bootstrap server
+- with 2 member-stable hosts, the cluster can tolerate disconnection with the host that does not run the bootstrap server
 - bootstrap handling should be seamless and automatic based on the above rules
 
-- going offline does not remove a full-stable member or change its status; a sleeping client-only full member does not affect server quorum or replication counts
-- removing a full-stable member requires evacuating replicas (if online) and removing its metadata peer; removing a client-only full member requires neither
+- going offline does not remove a member-stable host or change its status; a sleeping member does not affect server quorum or replication counts
+- removing a member-stable host requires evacuating replicas (if online) and removing its metadata peer; removing a member requires neither
 - data replication should go as follows:
-  - One full-stable host + bootstrap: R2.
-  - Two full-stable hosts + bootstrap: R3.
-  - Three full-stable hosts, bootstrap retired: R3.
-  - Four full-stable hosts: R3.
-  - Five+ full-stable hosts: R3 and R5 on critical data.
-- critical data would be cluster essentials like credentials, membership related.
+  - One member-stable host + bootstrap: R2.
+  - Two member-stable hosts + bootstrap: R3.
+  - Three member-stable hosts, bootstrap retired: R3.
+  - Four member-stable hosts: R3.
+  - Five+ member-stable hosts: R3 and R5 on critical data.
+- critical data would be cluster essentials like membership records.
 
 ## NATS Disaster Recovery
 - the cluster is placed in a state where quorum is lost and forceful recovery is desired to recover
-- for instance: 2 full-stable members go offline in a cluster with 3 full-stable hosts, and the 2 are known to be unrecoverable
+- for instance: 2 member-stable hosts go offline in a cluster with 3 member-stable hosts, and the 2 are known to be unrecoverable
 - it is desired that the remaining node take full ownership under admin oversight to recover the cluster and reinstate new hosts
-- quorum disaster recovery can be enacted in this case through an interface connected to the surviving full-stable member
+- quorum disaster recovery can be enacted in this case through an interface connected to the surviving member-stable host
 - it will use nats metadata rescue to set $JS.API.META.RESCUE to "quorum_needed":1
-- then the unrecoverable nodes may be removed from the cluster. the bootstrap server should start up automatically since full-stable members would drop below 3 and the surviving host is the only eligible candidate 
+- then the unrecoverable nodes may be removed from the cluster. the bootstrap server should start up automatically since member-stable hosts would drop below 3 and the surviving host is the only eligible candidate 
 
 ## Daemon Handling
 - use nats subscriptions for any logic that is triggered, do not use pollers or looping processes 
   - membership updates
   - process/schedule a new task 
-  - handle a new credential
   - new enrollment
 - only use longer lived subprocesses for daemon publish information
   - host telemetry polling
@@ -1609,20 +1475,16 @@ Runtime Bootstrap Shutdown:
 ## configuration WIP
 TODO: refine configuration
 
-## security posture v1
-- backend systems use encrypted traffic when talking with nats.
-- daemon to daemon traffic uses http but only this is only for discovery, enrollment, cache and force removal
-- interfaces cannot talk directly to nats servers, all traffic must proxy through the api.
-- nats tls and secrets are generated and managed internally, no user setup 
-- there is a basic authorization policy for nats
-    - actions for specific hosts can only be performed by that host's local daemon not remote daemons
-    - pending nodes cannot add new members or remove members
+## communication model v1
+- daemon to daemon traffic uses HTTP, but only for discovery, enrollment, cache, and force removal
+- daemons talk to NATS over plain (unencrypted) connections in v1; TLS is deferred (see future.md)
+- interfaces cannot talk directly to NATS servers; all traffic must go through the API.
 
-(cli, tui, gui) <-(http/sse)-> daemon <-tls-> nats jetstream server
+(cli, tui, gui) <-(http/sse)-> daemon <-nats-> nats jetstream server
                                   |                 |
-                                 http              tls 
+                                 http             nats
                                   |                 |
-                               daemon <-tls-> nats jetstream server
+                               daemon <-nats-> nats jetstream server
 
 - no user or role management. access to the api is limited to network connectivity
 - interfaces are not limited to the local daemon api, they can talk directly to other daemon interfaces over the network.
@@ -1642,7 +1504,7 @@ TODO: refine configuration
 - backup and restore
 - no automatic rollbacks
 - users/auth login into interfaces 
-- reinstall of the last full-stable host; another full-stable member must preserve the cluster.
+- reinstall of the last member-stable host; another member-stable host must preserve the cluster.
 
 ## daemon components and flow
 See [implementation.md](implementation.md) for implementation responsibilities and [cli-api-reference.md](cli-api-reference.md) for commands and API routes.
