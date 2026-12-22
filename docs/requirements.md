@@ -1499,6 +1499,7 @@ TODO: refine configuration
 - [nats.go](https://github.com/nats-io/nats.go): application KV, watches, streams and transport; [jsm.go](https://github.com/nats-io/jsm.go): native administrative operations, already used by the quorum integration scenario
 - OpenTelemetry: traces, metrics and correlated logs
 - ssh-to-age: converting ssh keys to age keys
+- go-app to build the frontend
 
 ## NOT SUPPORTED
 - backup and restore
@@ -1508,3 +1509,21 @@ TODO: refine configuration
 
 ## daemon components and flow
 See [implementation.md](implementation.md) for implementation responsibilities and [cli-api-reference.md](cli-api-reference.md) for commands and API routes.
+
+
+## Configuration
+
+nixmox can be configured inside of a nixos module. The module should be able to set ports, enable the service and any other configuration that could be set inside of the application through, config file, env vars or flags.
+
+## frontend and tui
+the overall layout and structure should be the same for both TUI and GUI/Browser
+
+componenets such as a progress bar should be created with the same underlying go logic
+and seperate rendering logic for the TUI and GUI. they should all live together per component.
+
+progressbar/
+  progressbar.go - common code
+  tui/ - tui render code for a progress bar
+  gui/ - browser based go-app render code
+
+components are then assembled on pages/layouts that follow the same pattern. This should make the two interfaces feel unified even though they are radically different. Layouts should feel similar so that a list of items with titles and descriptions with spinners/buttons will look be present on both without having to create 2 seperate frontend applications.
