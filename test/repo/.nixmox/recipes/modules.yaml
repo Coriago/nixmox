@@ -1,0 +1,29 @@
+# Adds modules to a machine that already exists in the repository.
+flakeConfiguration: "{{ .Name }}"
+fields:
+  Name:
+    type: text
+  Base:
+    type: text
+    description: Existing directory in hosts/ to extend
+  Modules:
+    type: multiselect
+    values: "{{ .observations.modules }}"
+observations:
+  modules:
+    type: repoCommand
+    repo: "{{ .targetRepo }}"
+    cmd: nix eval --json .#nixosModules --apply builtins.attrNames
+outputs:
+  "hosts/{{ .Name }}/configuration.nix":
+    template: |
+      { self, ... }:
+      {
+        imports = [
+          ../{{ .Base }}/configuration.nix
+          {{- range .Modules }}
+          self.nixosModules.{{ . }}
+          {{- end }}
+        ];
+        networking.hostName = {{ nix .Base }};
+      }

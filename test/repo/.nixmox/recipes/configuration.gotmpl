@@ -1,0 +1,10 @@
+{ self, ... }:
+{
+  imports = [
+    {{- range .Modules }}
+    self.nixosModules.{{ . }}
+    {{- end }}
+    ./hardware.nix
+    ./disk.nix
+  ];
+}

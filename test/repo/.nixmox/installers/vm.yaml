@@ -1,0 +1,6 @@
+name: Installer for the test machines
+requirements:
+  systems: [x86_64-linux]
+build:
+  installable: packages.x86_64-linux.installer
+  image: packages.x86_64-linux.installer-iso

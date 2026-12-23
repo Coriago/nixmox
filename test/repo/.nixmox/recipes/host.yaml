@@ -1,0 +1,44 @@
+# A new machine, with hardware and disks collected from the machine itself.
+flakeConfiguration: "{{ .Name }}"
+fields:
+  Name:
+    type: text
+  TargetHost:
+    type: select
+    values: "{{ .observations.hosts }}"
+    optionValue: "{{ .id }}"
+    optionLabel: "{{ .name }} ({{ .id }})"
+  Disk:
+    type: select
+    values: "{{ .observations.disks }}"
+    optionValue: "{{ .device }}"
+    optionLabel: "{{ .device }} {{ .size }}"
+  Modules:
+    type: multiselect
+    values: "{{ .observations.modules }}"
+observations:
+  hosts:
+    type: clusterHosts
+  modules:
+    type: repoCommand
+    repo: "{{ .targetRepo }}"
+    cmd: nix eval --json .#nixosModules --apply builtins.attrNames
+  disks:
+    type: hostDisks
+    host: "{{ .TargetHost }}"
+  hardware:
+    type: hostHardware
+    host: "{{ .TargetHost }}"
+    noFileSystems: true
+  template:
+    type: repoFile
+    repo: "{{ .recipeSource }}"
+    path: .nixmox/recipes/configuration.gotmpl
+outputs:
+  "hosts/{{ .Name }}/configuration.nix":
+    template: "{{ .observations.template }}"
+  "hosts/{{ .Name }}/hardware.nix":
+    raw: "{{ .observations.hardware }}"
+  "hosts/{{ .Name }}/disk.nix":
+    template: |
+      import ../../modules/disk.nix { device = {{ nix .Disk }}; }

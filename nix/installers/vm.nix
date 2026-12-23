@@ -1,3 +1,4 @@
+# Virtual machines with virtio devices and a serial console.
 {
   lib,
   pkgs,
@@ -5,15 +6,12 @@
   ...
 }:
 {
-  imports = [
-    ./base.nix
-    (modulesPath + "/profiles/qemu-guest.nix")
-  ];
+  imports = [ (modulesPath + "/profiles/qemu-guest.nix") ];
 
   services.qemuGuest.enable = true;
   boot.kernelParams = [
     "console=tty0"
-  ]
-  ++ lib.optional pkgs.stdenv.hostPlatform.isx86_64 "console=ttyS0,115200"
-  ++ lib.optional pkgs.stdenv.hostPlatform.isAarch64 "console=ttyAMA0,115200";
+    (if pkgs.stdenv.hostPlatform.isx86_64 then "console=ttyS0,115200" else "console=ttyAMA0,115200")
+  ];
+  hardware.enableRedistributableFirmware = lib.mkForce false;
 }

@@ -1,6 +1,5 @@
-{ ... }:
+# Common PCs and servers.
 {
-  imports = [ ./base.nix ];
   hardware.enableAllHardware = true;
   hardware.enableRedistributableFirmware = true;
 }

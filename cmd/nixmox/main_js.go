@@ -5,7 +5,7 @@ package main
 import (
 	"github.com/maxence-charriere/go-app/v11/pkg/app"
 
-	"nixmox/internal/ui/views/browser"
+	"nixmox/internal/ui/browser"
 )
 
 func main() {

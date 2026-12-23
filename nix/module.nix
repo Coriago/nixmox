@@ -2,95 +2,141 @@ self:
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
 let
+  inherit (lib) mkOption types;
   cfg = config.services.nixmox;
-  format = pkgs.formats.json { };
-  configFile = format.generate "nixmox.json" cfg.config;
+  daemon = cfg.config;
+  # Empty values mean "use the daemon's default".
+  configFile = (pkgs.formats.json { }).generate "nixmox.json" (
+    lib.filterAttrs (_: v: v != null && v != "") daemon
+  );
+  port =
+    default: description:
+    mkOption {
+      type = types.port;
+      inherit default description;
+    };
+  strings =
+    default: description:
+    mkOption {
+      type = types.listOf types.str;
+      inherit default description;
+    };
+  listenPort = lib.toInt (lib.last (lib.splitString ":" daemon.listen));
 in
 {
   options.services.nixmox = {
     enable = lib.mkEnableOption "the Nixmox host-management daemon";
-    package = lib.mkOption {
-      type = lib.types.package;
+    package = mkOption {
+      type = types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
       defaultText = lib.literalExpression "nixmox.packages.\${pkgs.stdenv.hostPlatform.system}.default";
       description = "Nixmox package providing bin/nixmox.";
     };
-    config = lib.mkOption {
+    openFirewall = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Open the API, NATS and discovery ports on every interface. The API has no
+        login: only do this on networks where every device may manage this host.
+      '';
+    };
+    cachePublicKeys = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "nixmox-0123456789abcdef:..." ];
+      description = ''
+        Cluster cache keys (`nixmox cache show`) that every Nix command on this host
+        trusts. Nixmox passes the cache to its own builds without this.
+      '';
+    };
+    environmentFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = "Runtime file with NIXMOX_* variables, for values that must not enter the Nix store, such as NIXMOX_CLUSTER_SEED.";
+    };
+    config = mkOption {
       default = { };
       description = ''
-        Daemon configuration, serialized as JSON and passed with --config.
-        Keys match daemon flags. Do not put secrets here: this file is public
-        in the Nix store. Use runtime file paths for private keys.
-        Firewall rules and SSH host-key provisioning remain host-owned.
+        Daemon configuration. Keys match the flags of `nixmox daemon`. This ends up
+        in the public Nix store; use environmentFile for secrets.
       '';
-      type = lib.types.submodule {
+      type = types.submodule {
         options = {
-          environment = lib.mkOption {
-            type = lib.types.enum [
+          environment = mkOption {
+            type = types.enum [
               "installed"
               "installer"
             ];
             default = "installed";
-            description = "Current boot environment, independent of membership status.";
+            description = "Kind of system the daemon runs in.";
           };
-          name = lib.mkOption {
-            type = lib.types.str;
+          name = mkOption {
+            type = types.str;
             default = "";
-            description = "Node name; empty uses the hostname on first startup.";
+            description = "Node name; empty uses the hostname.";
           };
-          state-dir = lib.mkOption {
-            type = lib.types.strMatching "/.+";
+          state-dir = mkOption {
+            type = types.strMatching "/.+";
             default = "/var/lib/nixmox";
-            description = "Absolute path to private persistent daemon state.";
+            description = "Private persistent state.";
           };
-          listen = lib.mkOption {
-            type = lib.types.str;
-            default = "127.0.0.1:8080";
-            description = "HTTP API listen address. Remote access must be protected by the host.";
+          listen = mkOption {
+            type = types.strMatching ".*:[0-9]+";
+            default = "0.0.0.0:8080";
+            description = "HTTP listen address of the API and the browser interface.";
           };
-          advertise = lib.mkOption {
-            type = lib.types.str;
-            default = "http://127.0.0.1:8080";
-            description = "HTTP URL advertised to peers; configure alongside listen.";
+          interfaces = strings [ ] "Interfaces to publish to other hosts, as patterns. Empty publishes all.";
+          overlay-interfaces = strings [
+            "tailscale*"
+            "wg*"
+            "zt*"
+            "nebula*"
+            "netbird*"
+          ] "Interfaces of overlay networks, which are preferred over the LAN.";
+          advertise = strings [ ] "Addresses to publish instead of the detected ones.";
+          nats-host = mkOption {
+            type = types.str;
+            default = "0.0.0.0";
+            description = "Listen address of the embedded NATS servers.";
           };
-          nats-host = lib.mkOption {
-            type = lib.types.str;
-            default = "127.0.0.1";
-            description = "Bind address for embedded NATS client and route listeners.";
-          };
-          discovery-port = lib.mkOption {
-            type = lib.types.ints.between 0 65535;
+          nats-port = port 4222 "NATS client port.";
+          route-port = port 6222 "NATS route port.";
+          bootstrap-port = port 4223 "Bootstrap NATS client port.";
+          bootstrap-route-port = port 6223 "Bootstrap NATS route port.";
+          discovery-port = mkOption {
+            type = types.ints.between 0 65535;
             default = 47890;
-            description = "LAN discovery UDP port; zero disables discovery. Firewall remains host-owned.";
+            description = "UDP port of LAN discovery; zero disables it.";
           };
-          nats-port = lib.mkOption {
-            type = lib.types.port;
-            default = 4222;
-            description = "Main NATS client port.";
-          };
-          route-port = lib.mkOption {
-            type = lib.types.port;
-            default = 6222;
-            description = "Main NATS route port.";
-          };
-          bootstrap-port = lib.mkOption {
-            type = lib.types.port;
-            default = 4223;
-            description = "Bootstrap NATS client port.";
-          };
-          bootstrap-route-port = lib.mkOption {
-            type = lib.types.port;
-            default = 6223;
-            description = "Bootstrap NATS route port.";
-          };
-          ssh-host-key = lib.mkOption {
-            type = lib.types.strMatching "/.+";
+          ssh-host-key = mkOption {
+            type = types.strMatching "/.+";
             default = "/etc/ssh/ssh_host_ed25519_key";
-            description = "Existing runtime SSH private host-key path used to derive the age identity.";
+            description = "SSH host key that identifies this host and derives its age key.";
+          };
+          git-poll-interval = mkOption {
+            type = types.str;
+            default = "1m";
+            description = "How often tracked repositories are fetched.";
+          };
+          ui-assets = mkOption {
+            type = types.str;
+            default = "";
+            description = "Directory with the browser interface; empty uses the packaged one.";
+          };
+          log-level = mkOption {
+            type = types.enum [
+              "debug"
+              "info"
+              "warn"
+              "error"
+            ];
+            default = "info";
+            description = "Lowest level that is logged.";
           };
         };
       };
@@ -100,63 +146,105 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion =
-          let
-            ports = with cfg.config; [
-              nats-port
-              route-port
-              bootstrap-port
-              bootstrap-route-port
-            ];
-          in
-          builtins.length (lib.unique ports) == 4;
-        message = "services.nixmox.config NATS client and route ports must be distinct.";
+        assertion = lib.allUnique (
+          with daemon;
+          [
+            listenPort
+            nats-port
+            route-port
+            bootstrap-port
+            bootstrap-route-port
+          ]
+        );
+        message = "services.nixmox.config: HTTP, NATS and bootstrap ports must be distinct.";
       }
     ];
     environment.systemPackages = [ cfg.package ];
+    networking.firewall = lib.mkIf cfg.openFirewall {
+      allowedTCPPorts = [
+        listenPort
+        daemon.nats-port
+        daemon.route-port
+        daemon.bootstrap-port
+        daemon.bootstrap-route-port
+      ];
+      allowedUDPPorts = lib.optional (daemon.discovery-port != 0) daemon.discovery-port;
+    };
+    nix.settings = lib.mkIf (cfg.cachePublicKeys != [ ]) {
+      extra-substituters = [ "http://127.0.0.1:${toString listenPort}/cache" ];
+      extra-trusted-public-keys = cfg.cachePublicKeys;
+    };
+
     systemd.services.nixmox = {
       description = "Nixmox host-management daemon";
-      # Deployment must not kill its own task runner. Updates restart explicitly.
+      # A deployment must not stop the daemon that runs it. New versions start with
+      # `nixmox host restart-daemon` or a reboot.
       restartIfChanged = false;
+      stopIfChanged = false;
       wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" ];
+      wants = [
+        "network-online.target"
+        "sshd-keygen.service"
+      ];
       after = [
         "network-online.target"
         "sshd-keygen.service"
       ];
       path = [
+        config.nix.package
         pkgs.bash
-        pkgs.util-linux
-        pkgs.systemd
+        pkgs.dosfstools
+        pkgs.efibootmgr
+        pkgs.gh
+        pkgs.git
         pkgs.kexec-tools
         pkgs.nixos-install-tools
-        pkgs.nix
-        pkgs.sops
-        pkgs.git
         pkgs.openssh
-      ];
+        pkgs.sops
+        pkgs.util-linux
+      ]
+      ++ lib.optional config.networking.networkmanager.enable pkgs.networkmanager
+      ++ lib.optional pkgs.stdenv.hostPlatform.isAarch64 pkgs.raspberrypi-eeprom;
       serviceConfig = {
-        Type = "simple";
         ExecStart = "${lib.getExe' cfg.package "nixmox"} daemon --config ${configFile}";
-        WorkingDirectory = cfg.config.state-dir;
-        # Host operations and reading the private SSH host key require root.
+        # Installing and activating systems needs root, and files it creates in an
+        # installed system need normal permissions. Private state sets its own.
         User = "root";
-        UMask = "0077";
-        Restart = "on-failure";
-        RestartSec = 5;
+        UMask = "0022";
+        Restart = "always";
+        RestartSec = 2;
         TimeoutStopSec = 30;
+        EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
       }
-      // lib.optionalAttrs (cfg.config.state-dir == "/var/lib/nixmox") {
+      // lib.optionalAttrs (daemon.state-dir == "/var/lib/nixmox") {
         StateDirectory = "nixmox";
         StateDirectoryMode = "0700";
       };
     };
-    systemd.tmpfiles.settings.nixmox = lib.mkIf (cfg.config.state-dir != "/var/lib/nixmox") {
-      ${cfg.config.state-dir}.d = {
+    systemd.tmpfiles.settings.nixmox = lib.mkIf (daemon.state-dir != "/var/lib/nixmox") {
+      ${daemon.state-dir}.d = {
         mode = "0700";
         user = "root";
         group = "root";
       };
     };
+
+    # What a fresh deployment must know before it formats anything.
+    system.build.nixmoxInstall = pkgs.writeText "nixmox-install.json" (
+      builtins.toJSON {
+        system = pkgs.stdenv.hostPlatform.system;
+        disko = lib.optionalString (options ? disko) "${config.system.build.diskoScript}";
+        disks = lib.optionals (options ? disko) (
+          lib.mapAttrsToList (_: d: d.device) config.disko.devices.disk
+        );
+        efi =
+          config.boot.loader.systemd-boot.enable
+          || (config.boot.loader.grub.enable && config.boot.loader.grub.efiSupport);
+        extlinux = config.boot.loader.generic-extlinux-compatible.enable;
+        piFirmware = config.boot.loader ? raspberry-pi && config.boot.loader.raspberry-pi.enable or false;
+        stateDir = daemon.state-dir;
+        sshHostKey = daemon.ssh-host-key;
+      }
+    );
   };
 }
